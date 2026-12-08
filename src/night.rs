@@ -3,7 +3,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
 use crate::agents::{self, Agent};
@@ -93,14 +93,20 @@ pub fn usage_line(agent: &Agent, usage: &Usage) -> String {
     }
 }
 
-fn night_dir(out: &Path, date: &str) -> PathBuf {
-    let mut dir = out.join(date);
-    let mut n = 2;
-    while dir.join("events.jsonl").exists() {
-        dir = out.join(format!("{date}-{n}"));
-        n += 1;
+fn night_dir(out: &Path, date: &str) -> Result<PathBuf> {
+    std::fs::create_dir_all(out)?;
+    let mut number = 1;
+    loop {
+        let dir = match number {
+            1 => out.join(date),
+            _ => out.join(format!("{date}-{number}")),
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(error) => return Err(error).with_context(|| format!("creating {}", dir.display())),
+        }
     }
-    dir
 }
 
 fn keep_awake() {
@@ -145,8 +151,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         bail!("the wake time has already passed");
     }
     let date = start.format("%Y-%m-%d").to_string();
-    let night = night_dir(&opts.out, &date);
-    std::fs::create_dir_all(&night)?;
+    let night = night_dir(&opts.out, &date)?;
     let log = Log::open(&night.join("events.jsonl"));
     log.emit(
         "start",
@@ -251,7 +256,8 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 ui::dim(&format!("· {} ×{}", c.sources.join(", "), c.mentions))
             );
         }
-        let _ = std::fs::remove_dir_all(&night);
+        let _ = std::fs::remove_file(night.join("events.jsonl"));
+        let _ = std::fs::remove_dir(&night);
         return Ok(());
     }
 
